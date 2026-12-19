@@ -1,0 +1,36 @@
+name: rabta_offline
+description: Offline mesh walkie-talkie and emergency messenger for Android.
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ^3.12.0
+  flutter: ">=3.47.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  nearby_connections: 4.3.0
+  record: 7.2.0
+  just_audio: 0.10.6
+  permission_handler: 12.0.1
+  path_provider: 2.1.5
+  shared_preferences: 2.5.3
+  # Offline speech-to-text (Whisper models); prebuilt native libraries.
+  sherpa_onnx: 1.13.6
+
+# Pinned to releases that do not pull in native (JNI/FFI) build steps.
+dependency_overrides:
+  path_provider_android: 2.2.23
+  path_provider_foundation: 2.4.1
+  shared_preferences_android: 2.4.23
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^6.0.0
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/whisper/
