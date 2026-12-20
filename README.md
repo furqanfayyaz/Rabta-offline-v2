@@ -1,6 +1,12 @@
 # RabtaOffline v2
 
+<img src="assets/branding/rabta_logo.png" alt="RabtaOffline logo" width="96" />
+
 Offline mesh walkie-talkie and emergency messenger (Flutter, Android only).
+
+The emerald R/chat emblem appears in the Android launcher, onboarding screen
+and app header. Android adaptive and legacy launcher resources use the same
+source artwork. Actual launcher appearance still needs device verification.
 
 ## Experimental encrypted direct text
 

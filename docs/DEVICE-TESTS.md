@@ -34,6 +34,11 @@ serialization tests can supply complementary application-level evidence.
 
 ## Identity and direct delivery
 
+Before starting, check that the RabtaOffline emblem appears in the launcher,
+onboarding screen and app header. Check normal, round and themed launcher
+icons where supported, and verify that the header fits a narrow phone display.
+These visual checks are also **UNVERIFIED** until performed on the recorded APK.
+
 | ID | Procedure | Expected behavior | Result / evidence |
 | --- | --- | --- | --- |
 | D01 | Select C on A before exchanging identities. Enter a text draft. | Direct text send is disabled; a verification action is offered. The draft remains available. | UNVERIFIED |
