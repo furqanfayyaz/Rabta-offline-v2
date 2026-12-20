@@ -12,11 +12,13 @@ class LocalStorageService {
   late final SharedPreferences _prefs;
   late final File _historyFile;
   late final Directory audioDir;
+  late final String secureStatePath;
   Future<void> _writeQueue = Future<void>.value();
 
   Future<void> init() async {
     _prefs = await SharedPreferences.getInstance();
     final docs = await getApplicationDocumentsDirectory();
+    secureStatePath = '${docs.path}/rabta_secure_messages_v1.json';
     _historyFile = File('${docs.path}/rabta_history.json');
     audioDir = Directory('${docs.path}/audio');
     await audioDir.create(recursive: true);
@@ -28,6 +30,14 @@ class LocalStorageService {
   String get nodeId => _prefs.getString('nodeId')!;
   String? get callsign => _prefs.getString('callsign');
   bool get autoSpeaker => _prefs.getBool('autoSpeaker') ?? true;
+
+  bool get identityExpected => _prefs.getBool('e2eeIdentityCreated') ?? false;
+
+  Future<void> markIdentityCreated() async {
+    if (!await _prefs.setBool('e2eeIdentityCreated', true)) {
+      throw StateError('Could not save the secure identity marker');
+    }
+  }
 
   /// Speech language: '' (auto-detect), 'ur' or 'en'.
   String get transcribeLanguage => _prefs.getString('transcribeLanguage') ?? '';
@@ -55,7 +65,9 @@ class LocalStorageService {
   }
 
   Future<void> saveContacts(Iterable<Contact> contacts) => _prefs.setString(
-      'contacts', jsonEncode(contacts.map((c) => c.toJson()).toList()));
+    'contacts',
+    jsonEncode(contacts.map((c) => c.toJson()).toList()),
+  );
 
   Future<void> saveCallsign(String value) =>
       _prefs.setString('callsign', value);
@@ -72,7 +84,8 @@ class LocalStorageService {
       final messages = <ChatMessage>[];
       for (final item in raw) {
         try {
-          messages.add(ChatMessage.fromJson(item as Map<String, dynamic>));
+          final message = ChatMessage.fromJson(item as Map<String, dynamic>);
+          if (!message.packet.isSecure) messages.add(message);
         } catch (_) {
           // Skip a damaged entry and keep the rest.
         }
@@ -87,7 +100,10 @@ class LocalStorageService {
 
   /// Writes are serialised and atomic (temp file, then rename).
   Future<void> saveHistory(List<ChatMessage> messages) {
-    final data = jsonEncode(messages.map((m) => m.toJson()).toList());
+    // Secure messages use their own durable, ciphertext-only state store.
+    final data = jsonEncode(
+      messages.where((m) => !m.packet.isSecure).map((m) => m.toJson()).toList(),
+    );
     return _writeQueue = _writeQueue.then((_) async {
       try {
         final tmp = File('${_historyFile.path}.tmp');

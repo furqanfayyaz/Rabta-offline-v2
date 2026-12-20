@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import '../app_controller.dart';
 import '../models/mesh_models.dart';
 import '../theme.dart';
+import 'identity_screen.dart';
 
 class WalkieScreen extends StatefulWidget {
   const WalkieScreen({super.key, required this.controller});
@@ -15,25 +16,62 @@ class WalkieScreen extends StatefulWidget {
 
 class _WalkieScreenState extends State<WalkieScreen> {
   final TextEditingController _text = TextEditingController();
+  bool _sending = false;
 
   AppController get c => widget.controller;
 
   String get _targetName =>
       c.activeChat == null ? 'everyone' : c.nameOf(c.activeChat!);
 
+  bool get _canSendText =>
+      !_sending && (c.activeChat == null || c.isVerified(c.activeChat!));
+
+  void _openIdentity() {
+    final contactId = c.activeChat;
+    Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => IdentityScreen(controller: c, contactId: contactId),
+      ),
+    );
+  }
+
   void _report(int? sent) {
     if (sent == 0 && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
           content: Text(
-              'Saved. It will be sent automatically when a phone connects.')));
+            'Saved. It will be sent automatically when a phone connects.',
+          ),
+        ),
+      );
     }
   }
 
   Future<void> _sendText() async {
+    if (!_canSendText) return;
+    final composed = _text.text;
     final text = _text.text.trim();
     if (text.isEmpty) return;
-    _text.clear();
-    _report(await c.sendText(text));
+    setState(() => _sending = true);
+    try {
+      final sent = await c.sendText(text);
+      if (!mounted) return;
+      // Do not discard a draft if encryption or durable saving fails.
+      if (_text.text == composed) _text.clear();
+      _report(sent);
+    } catch (_) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text(
+            'Message could not be sent. Your draft is kept. '
+            'Check identity verification and storage, then try again.',
+          ),
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => _sending = false);
+    }
   }
 
   Future<void> _press() async {
@@ -42,7 +80,8 @@ class _WalkieScreenState extends State<WalkieScreen> {
     final ok = await c.startTalking();
     if (!ok && mounted) {
       ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not start the microphone.')));
+        const SnackBar(content: Text('Could not start the microphone.')),
+      );
     }
   }
 
@@ -51,8 +90,9 @@ class _WalkieScreenState extends State<WalkieScreen> {
   Future<void> _transcribe(ChatMessage m) async {
     await c.transcribeMessage(m);
     if (m.transcript == null && c.transcriber.problem != null && mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text(c.transcriber.problem!)));
+      ScaffoldMessenger.of(
+        context,
+      ).showSnackBar(SnackBar(content: Text(c.transcriber.problem!)));
     }
   }
 
@@ -67,8 +107,7 @@ class _WalkieScreenState extends State<WalkieScreen> {
     // Shrink the PTT panel while the keyboard is open.
     final typing = MediaQuery.viewInsetsOf(context).bottom > 0;
     return ListenableBuilder(
-      listenable:
-          Listenable.merge([c, c.audio, c.mesh, c.transcriber]),
+      listenable: Listenable.merge([c, c.audio, c.mesh, c.transcriber]),
       builder: (context, _) {
         final items = c.conversation(c.activeChat).reversed.toList();
         return Column(
@@ -94,18 +133,27 @@ class _WalkieScreenState extends State<WalkieScreen> {
                   Expanded(
                     child: TextField(
                       controller: _text,
+                      enabled: !_sending,
                       maxLength: 500,
                       textInputAction: TextInputAction.send,
                       onSubmitted: (_) => _sendText(),
                       decoration: InputDecoration(
-                          hintText: 'Message $_targetName',
-                          counterText: '',
-                          isDense: true),
+                        hintText: 'Message $_targetName',
+                        counterText: '',
+                        isDense: true,
+                      ),
                     ),
                   ),
                   IconButton(
-                      onPressed: _sendText,
-                      icon: const Icon(Icons.send, color: kEmerald)),
+                    tooltip: _canSendText
+                        ? 'Send text'
+                        : 'Verify this contact before sending text',
+                    onPressed: _canSendText ? _sendText : null,
+                    icon: Icon(
+                      Icons.send,
+                      color: _canSendText ? kEmerald : Colors.grey,
+                    ),
+                  ),
                 ],
               ),
             ),
@@ -123,20 +171,19 @@ class _WalkieScreenState extends State<WalkieScreen> {
       required int unread,
       required VoidCallback onTap,
       Color? dot,
-    }) =>
-        Padding(
-          padding: const EdgeInsets.only(right: 8),
-          child: Badge(
-            isLabelVisible: unread > 0,
-            label: Text('$unread'),
-            child: ChoiceChip(
-              avatar: Icon(icon, size: 16, color: dot),
-              label: Text(label),
-              selected: selected,
-              onSelected: (_) => onTap(),
-            ),
-          ),
-        );
+    }) => Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: Badge(
+        isLabelVisible: unread > 0,
+        label: Text('$unread'),
+        child: ChoiceChip(
+          avatar: Icon(icon, size: 16, color: dot),
+          label: Text(label),
+          selected: selected,
+          onSelected: (_) => onTap(),
+        ),
+      ),
+    );
 
     return SizedBox(
       height: 52,
@@ -177,6 +224,12 @@ class _WalkieScreenState extends State<WalkieScreen> {
             onChanged: c.toggleAutoSpeaker,
           ),
         ),
+        IconButton(
+          key: const Key('open-identity'),
+          tooltip: 'Verify text identities',
+          onPressed: _openIdentity,
+          icon: const Icon(Icons.verified_user_outlined, color: kEmerald),
+        ),
         PopupMenuButton<String>(
           tooltip: 'Voice-to-text settings',
           icon: const Icon(Icons.subtitles_outlined, color: kEmerald),
@@ -189,22 +242,26 @@ class _WalkieScreenState extends State<WalkieScreen> {
           },
           itemBuilder: (_) => [
             CheckedPopupMenuItem(
-                value: 'auto',
-                checked: c.autoTranscribe,
-                child: const Text('Transcribe incoming voice')),
+              value: 'auto',
+              checked: c.autoTranscribe,
+              child: const Text('Transcribe incoming voice'),
+            ),
             const PopupMenuDivider(),
             CheckedPopupMenuItem(
-                value: 'lang:',
-                checked: lang == '',
-                child: const Text('Language: auto-detect')),
+              value: 'lang:',
+              checked: lang == '',
+              child: const Text('Language: auto-detect'),
+            ),
             CheckedPopupMenuItem(
-                value: 'lang:ur',
-                checked: lang == 'ur',
-                child: const Text('Language: Urdu / Roman Urdu')),
+              value: 'lang:ur',
+              checked: lang == 'ur',
+              child: const Text('Language: Urdu / Roman Urdu'),
+            ),
             CheckedPopupMenuItem(
-                value: 'lang:en',
-                checked: lang == 'en',
-                child: const Text('Language: English')),
+              value: 'lang:en',
+              checked: lang == 'en',
+              child: const Text('Language: English'),
+            ),
           ],
         ),
       ],
@@ -213,29 +270,55 @@ class _WalkieScreenState extends State<WalkieScreen> {
 
   Widget _banner() {
     final id = c.activeChat;
-    String? text;
+    String text;
     Color color = kAmber;
     if (id != null) {
-      if (c.isOnline(id)) {
-        text = 'Private message to ${c.nameOf(id)}';
+      if (!c.isVerified(id)) {
+        text =
+            'Verify ${c.nameOf(id)} in person to enable encrypted text. '
+            'Voice is not end-to-end encrypted.';
+      } else if (c.isOnline(id)) {
+        text =
+            'Direct text to ${c.nameOf(id)} is end-to-end encrypted. '
+            'Voice is not end-to-end encrypted.';
         color = kEmerald;
       } else {
-        text = '${c.nameOf(id)} is out of range. Messages are saved and '
-            'sent when you connect.';
+        text =
+            'Verified encrypted text to ${c.nameOf(id)} will wait '
+            'until a route is available. Voice is not end-to-end encrypted.';
       }
-    } else if (c.transcriber.available == false &&
-        c.transcriber.problem != null) {
-      text = c.transcriber.problem;
+    } else {
+      text = 'Open frequency, voice and SOS are not end-to-end encrypted.';
     }
-    if (text == null) return const SizedBox.shrink();
     return Container(
       width: double.infinity,
       color: color.withValues(alpha: 0.12),
       padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
-      child: Text(text,
-          maxLines: 3,
-          overflow: TextOverflow.ellipsis,
-          style: TextStyle(color: color, fontSize: 12)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(text, style: TextStyle(color: color, fontSize: 12)),
+          if (id != null && !c.isVerified(id))
+            TextButton.icon(
+              onPressed: _openIdentity,
+              icon: const Icon(Icons.verified_user_outlined, size: 16),
+              label: const Text('Verify contact'),
+            ),
+          if (c.securityProblem != null)
+            const Text(
+              'Encrypted text needs attention. Open identity verification '
+              'and check secure storage.',
+              style: TextStyle(color: kAmber, fontSize: 12),
+            ),
+          if (c.transcriber.available == false && c.transcriber.problem != null)
+            Text(
+              c.transcriber.problem!,
+              maxLines: 2,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(color: kAmber, fontSize: 12),
+            ),
+        ],
+      ),
     );
   }
 
@@ -267,8 +350,9 @@ class _WalkieScreenState extends State<WalkieScreen> {
                 border: Border.all(color: color, width: 4),
                 boxShadow: [
                   BoxShadow(
-                      color: color.withValues(alpha: 0.5),
-                      blurRadius: live ? 32 : 14),
+                    color: color.withValues(alpha: 0.5),
+                    blurRadius: live ? 32 : 14,
+                  ),
                 ],
               ),
               child: Icon(Icons.mic, size: 52, color: color),
@@ -282,25 +366,46 @@ class _WalkieScreenState extends State<WalkieScreen> {
               : 'HOLD TO TALK to $_targetName',
           style: TextStyle(color: color, fontWeight: FontWeight.bold),
         ),
+        const Text(
+          'Voice is not end-to-end encrypted',
+          style: TextStyle(fontSize: 11, color: kAmber),
+        ),
       ],
     );
   }
 
   Widget _statusLabel(ChatMessage m) {
+    if (m.packet.type == PacketType.text &&
+        m.packet.isDirect &&
+        m.status != MessageStatus.delivered) {
+      return const Padding(
+        padding: EdgeInsets.only(top: 2),
+        child: Text(
+          'Legacy text — compose again after verification',
+          style: TextStyle(fontSize: 11, color: kAmber),
+        ),
+      );
+    }
     final (IconData icon, Color color, String label) = switch (m.status) {
       MessageStatus.queued => (
-          Icons.schedule,
-          kAmber,
-          'Saved, waiting for a connection'
-        ),
+        Icons.schedule,
+        kAmber,
+        'Saved, waiting for a connection',
+      ),
       MessageStatus.sent => (
-          Icons.done,
-          Colors.white70,
-          m.packet.isDirect && m.packet.type != PacketType.sos
-              ? 'Sent, not yet confirmed'
-              : 'Sent'
-        ),
-      MessageStatus.delivered => (Icons.done_all, kEmerald, 'Delivered'),
+        Icons.done,
+        Colors.white70,
+        m.packet.isDirect && m.packet.type != PacketType.sos
+            ? 'Sent, not yet confirmed'
+            : 'Sent',
+      ),
+      MessageStatus.delivered => (
+        Icons.done_all,
+        kEmerald,
+        m.packet.type == PacketType.secureText
+            ? 'Delivered · authenticated receipt'
+            : 'Delivered',
+      ),
     };
     return Padding(
       padding: const EdgeInsets.only(top: 2),
@@ -309,7 +414,9 @@ class _WalkieScreenState extends State<WalkieScreen> {
         children: [
           Icon(icon, size: 13, color: color),
           const SizedBox(width: 4),
-          Text(label, style: TextStyle(fontSize: 11, color: color)),
+          Flexible(
+            child: Text(label, style: TextStyle(fontSize: 11, color: color)),
+          ),
         ],
       ),
     );
@@ -320,8 +427,10 @@ class _WalkieScreenState extends State<WalkieScreen> {
     final text = m.transcript;
     if (text != null) {
       if (text.isEmpty) {
-        return const Text('(no speech detected)',
-            style: TextStyle(fontStyle: FontStyle.italic, color: Colors.grey));
+        return const Text(
+          '(no speech detected)',
+          style: TextStyle(fontStyle: FontStyle.italic, color: Colors.grey),
+        );
       }
       final raw = m.transcriptRaw;
       return Column(
@@ -329,8 +438,7 @@ class _WalkieScreenState extends State<WalkieScreen> {
         children: [
           Text(text),
           if (raw != null && raw != text)
-            Text(raw,
-                style: const TextStyle(fontSize: 12, color: Colors.grey)),
+            Text(raw, style: const TextStyle(fontSize: 12, color: Colors.grey)),
         ],
       );
     }
@@ -339,20 +447,25 @@ class _WalkieScreenState extends State<WalkieScreen> {
         mainAxisSize: MainAxisSize.min,
         children: [
           const SizedBox(
-              width: 14,
-              height: 14,
-              child: CircularProgressIndicator(strokeWidth: 2)),
+            width: 14,
+            height: 14,
+            child: CircularProgressIndicator(strokeWidth: 2),
+          ),
           const SizedBox(width: 8),
-          Text(c.transcriber.preparing
-              ? 'Preparing speech model (first time only)...'
-              : 'Transcribing...'),
+          Text(
+            c.transcriber.preparing
+                ? 'Preparing speech model (first time only)...'
+                : 'Transcribing...',
+          ),
         ],
       );
     }
     if (m.audioPath == null) return const SizedBox.shrink();
     return TextButton.icon(
       style: TextButton.styleFrom(
-          padding: EdgeInsets.zero, minimumSize: const Size(0, 32)),
+        padding: EdgeInsets.zero,
+        minimumSize: const Size(0, 32),
+      ),
       onPressed: () => _transcribe(m),
       icon: const Icon(Icons.subtitles_outlined, size: 16),
       label: const Text('Transcribe'),
@@ -363,8 +476,8 @@ class _WalkieScreenState extends State<WalkieScreen> {
     final p = m.packet;
     final sos = p.type == PacketType.sos;
     final time = TimeOfDay.fromDateTime(
-            DateTime.fromMillisecondsSinceEpoch(p.timestamp))
-        .format(context);
+      DateTime.fromMillisecondsSinceEpoch(p.timestamp),
+    ).format(context);
     final relay = m.mine || p.hopCount == 0 ? '' : ' · ${p.hopCount + 1} hops';
 
     Widget body;
@@ -377,21 +490,23 @@ class _WalkieScreenState extends State<WalkieScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               IconButton(
-                icon: Icon(playing ? Icons.stop_circle : Icons.play_circle,
-                    color: kEmerald, size: 32),
+                icon: Icon(
+                  playing ? Icons.stop_circle : Icons.play_circle,
+                  color: kEmerald,
+                  size: 32,
+                ),
                 onPressed: m.audioPath == null
                     ? null
                     : () => c.audio.togglePlayback(p.packetId, m.audioPath!),
               ),
-              Text(
-                  'Voice note · ${(m.durationMs / 1000).toStringAsFixed(1)}s'),
+              Text('Voice note · ${(m.durationMs / 1000).toStringAsFixed(1)}s'),
             ],
           ),
           _transcript(m),
         ],
       );
     } else {
-      body = Text(sos ? 'SOS: ${p.content}' : p.content);
+      body = Text(sos ? 'SOS: ${m.displayContent}' : m.displayContent);
     }
 
     return Align(
@@ -410,9 +525,20 @@ class _WalkieScreenState extends State<WalkieScreen> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text('${m.mine ? 'You' : p.senderName} · $time$relay',
-                style: Theme.of(context).textTheme.labelSmall),
+            Text(
+              '${m.mine ? 'You' : p.senderName} · $time$relay',
+              style: Theme.of(context).textTheme.labelSmall,
+            ),
             body,
+            Text(
+              p.type == PacketType.secureText
+                  ? 'End-to-end encrypted text'
+                  : 'Not end-to-end encrypted',
+              style: TextStyle(
+                fontSize: 10,
+                color: p.type == PacketType.secureText ? kEmerald : kAmber,
+              ),
+            ),
             if (m.mine) _statusLabel(m),
           ],
         ),
@@ -435,8 +561,11 @@ class _Wave extends CustomPainter {
     for (var i = 0; i < levels.length; i++) {
       final x = size.width - (levels.length - i) * step + step / 2;
       final h = levels[i] * size.height / 2;
-      canvas.drawLine(Offset(x, size.height / 2 - h),
-          Offset(x, size.height / 2 + h), paint);
+      canvas.drawLine(
+        Offset(x, size.height / 2 - h),
+        Offset(x, size.height / 2 + h),
+        paint,
+      );
     }
   }
 

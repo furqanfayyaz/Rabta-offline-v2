@@ -5,6 +5,7 @@ import '../app_controller.dart';
 import '../main.dart';
 import '../services/permission_service.dart';
 import '../theme.dart';
+import '../widgets/rabta_logo.dart';
 
 class OnboardingScreen extends StatefulWidget {
   const OnboardingScreen({super.key, required this.controller});
@@ -17,8 +18,9 @@ class OnboardingScreen extends StatefulWidget {
 class _OnboardingScreenState extends State<OnboardingScreen>
     with WidgetsBindingObserver {
   final PermissionService _permissions = PermissionService();
-  late final TextEditingController _name =
-      TextEditingController(text: widget.controller.callsign);
+  late final TextEditingController _name = TextEditingController(
+    text: widget.controller.callsign,
+  );
   bool _loading = true;
   bool _requesting = false;
   bool _left = false;
@@ -63,8 +65,11 @@ class _OnboardingScreenState extends State<OnboardingScreen>
     _left = true;
     await widget.controller.setCallsign(name);
     if (!mounted) return;
-    Navigator.of(context).pushReplacement(MaterialPageRoute<void>(
-        builder: (_) => HomeShell(controller: widget.controller)));
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute<void>(
+        builder: (_) => HomeShell(controller: widget.controller),
+      ),
+    );
   }
 
   @override
@@ -93,16 +98,21 @@ class _OnboardingScreenState extends State<OnboardingScreen>
         child: ListView(
           padding: const EdgeInsets.all(20),
           children: [
-            const Icon(Icons.cell_tower, size: 64, color: kEmerald),
+            const Center(child: RabtaLogo(size: 96)),
             const SizedBox(height: 8),
-            const Text('RabtaOffline',
-                textAlign: TextAlign.center,
-                style: TextStyle(
-                    fontSize: 30,
-                    fontWeight: FontWeight.bold,
-                    color: kEmerald)),
-            const Text('Mesh radio for places with no signal',
-                textAlign: TextAlign.center),
+            const Text(
+              'RabtaOffline',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: 30,
+                fontWeight: FontWeight.bold,
+                color: kEmerald,
+              ),
+            ),
+            const Text(
+              'Mesh radio for places with no signal',
+              textAlign: TextAlign.center,
+            ),
             const SizedBox(height: 24),
             TextField(
               controller: _name,
@@ -136,12 +146,14 @@ class _OnboardingScreenState extends State<OnboardingScreen>
               ),
             if (_permissions.blocked)
               TextButton(
-                  onPressed: openAppSettings,
-                  child: const Text('Open app settings')),
+                onPressed: openAppSettings,
+                child: const Text('Open app settings'),
+              ),
             if (!_permissions.locationOn)
               TextButton(
-                  onPressed: _permissions.openLocationSettings,
-                  child: const Text('Turn on location')),
+                onPressed: _permissions.openLocationSettings,
+                child: const Text('Turn on location'),
+              ),
             const SizedBox(height: 8),
             FilledButton(
               onPressed: canEnter ? _enter : null,
@@ -150,8 +162,10 @@ class _OnboardingScreenState extends State<OnboardingScreen>
             const SizedBox(height: 16),
             Text(
               'Not a replacement for emergency services or a satellite '
-              'beacon. Messages only reach phones running this app within '
-              'radio range, and anyone with the app can read them.',
+              'beacon. Messages travel through nearby phones running this '
+              'app. Direct text is end-to-end encrypted after both people '
+              'verify identities. Voice, open-frequency messages and SOS '
+              'are not end-to-end encrypted.',
               textAlign: TextAlign.center,
               style: Theme.of(context).textTheme.bodySmall,
             ),

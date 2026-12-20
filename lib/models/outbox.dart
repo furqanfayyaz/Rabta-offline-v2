@@ -21,12 +21,17 @@ List<ChatMessage> messagesDueForSend({
     if (!m.mine) continue;
     final type = m.packet.type;
     if (type != PacketType.text &&
+        type != PacketType.secureText &&
         type != PacketType.voice &&
         type != PacketType.sos) {
       continue;
     }
-    final age = now
-        .difference(DateTime.fromMillisecondsSinceEpoch(m.packet.timestamp));
+    // Old queued private text must never be silently sent in plaintext after
+    // upgrading. The user can compose it again after offline verification.
+    if (type == PacketType.text && m.packet.isDirect) continue;
+    final age = now.difference(
+      DateTime.fromMillisecondsSinceEpoch(m.packet.timestamp),
+    );
     if (age > kRetryWindow) continue;
 
     if (m.status == MessageStatus.queued) {

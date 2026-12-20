@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Android 7.x fallback; anydpi takes precedence over generated scaffold PNGs. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android">
+    <item>
+        <shape android:shape="rectangle">
+            <solid android:color="#07100C" />
+            <corners android:radius="10dp" />
+        </shape>
+    </item>
+    <item>
+        <inset android:inset="4dp">
+            <bitmap android:src="@drawable/rabta_logo" android:gravity="fill" />
+        </inset>
+    </item>
+</layer-list>

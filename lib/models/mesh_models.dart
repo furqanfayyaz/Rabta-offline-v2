@@ -1,7 +1,7 @@
 import 'dart:convert';
 import 'dart:math';
 
-enum PacketType { text, voice, sos, ping, ack }
+enum PacketType { text, voice, sos, ping, ack, secureText, secureAck }
 
 enum PeerStatus { discovered, connecting, connected }
 
@@ -29,7 +29,8 @@ String newUuid() {
 }
 
 final RegExp _uuidPattern = RegExp(
-    r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$');
+  r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$',
+);
 
 class MeshPacket {
   MeshPacket({
@@ -52,16 +53,15 @@ class MeshPacket {
     String content = '',
     String? recipientId,
     String? packetId,
-  }) =>
-      MeshPacket(
-        packetId: packetId ?? newUuid(),
-        senderId: senderId,
-        senderName: senderName,
-        type: type,
-        content: content,
-        recipientId: recipientId,
-        timestamp: DateTime.now().millisecondsSinceEpoch,
-      );
+  }) => MeshPacket(
+    packetId: packetId ?? newUuid(),
+    senderId: senderId,
+    senderName: senderName,
+    type: type,
+    content: content,
+    recipientId: recipientId,
+    timestamp: DateTime.now().millisecondsSinceEpoch,
+  );
 
   final String packetId;
   final String senderId;
@@ -84,11 +84,13 @@ class MeshPacket {
 
   bool get isDirect => recipientId != null;
 
+  bool get isSecure =>
+      type == PacketType.secureText || type == PacketType.secureAck;
+
   /// Identity used to stop broadcast loops.
   String get seenKey => '$packetId#$retry';
 
-  MeshPacket copyWith(
-          {String? content, int? ttl, int? hopCount, int? retry}) =>
+  MeshPacket copyWith({String? content, int? ttl, int? hopCount, int? retry}) =>
       MeshPacket(
         packetId: packetId,
         senderId: senderId,
@@ -107,17 +109,17 @@ class MeshPacket {
       ttl > 1 ? copyWith(ttl: ttl - 1, hopCount: hopCount + 1) : null;
 
   Map<String, dynamic> toJson() => {
-        'packetId': packetId,
-        'senderId': senderId,
-        'senderName': senderName,
-        'type': type.name,
-        'content': content,
-        'timestamp': timestamp,
-        'to': recipientId,
-        'ttl': ttl,
-        'hopCount': hopCount,
-        'retry': retry,
-      };
+    'packetId': packetId,
+    'senderId': senderId,
+    'senderName': senderName,
+    'type': type.name,
+    'content': content,
+    'timestamp': timestamp,
+    'to': recipientId,
+    'ttl': ttl,
+    'hopCount': hopCount,
+    'retry': retry,
+  };
 
   /// Throws [FormatException] on malformed input. Peers are untrusted, and
   /// [packetId] is later used as a file name, so it is strictly validated.
@@ -132,6 +134,8 @@ class MeshPacket {
     final ttl = json['ttl'];
     final hops = json['hopCount'];
     final retry = json['retry'] ?? 0;
+    final secure =
+        type == PacketType.secureText || type == PacketType.secureAck;
     if (id is! String ||
         !_uuidPattern.hasMatch(id) ||
         senderId is! String ||
@@ -139,7 +143,7 @@ class MeshPacket {
         name is! String ||
         type == null ||
         content is! String ||
-        content.length > 4000 ||
+        content.length > (secure ? 24576 : 4000) ||
         (to != null && (to is! String || to.length > 64)) ||
         timestamp is! int ||
         timestamp.abs() > 8640000000000000 ||
@@ -147,6 +151,22 @@ class MeshPacket {
         hops is! int ||
         retry is! int) {
       throw const FormatException('Invalid mesh packet');
+    }
+    // Secure framing must survive serialization without any name truncation.
+    // Authentication is performed at the endpoints, after these wire bounds.
+    if (secure &&
+        (senderId.isEmpty ||
+            to is! String ||
+            to.isEmpty ||
+            name.length > 32 ||
+            senderId == to ||
+            ttl < 0 ||
+            ttl > kDefaultTtl ||
+            hops < 0 ||
+            hops > 16 ||
+            retry < 0 ||
+            retry > 100000)) {
+      throw const FormatException('Invalid secure packet header');
     }
     if (type == PacketType.ack && !_uuidPattern.hasMatch(content)) {
       throw const FormatException('Invalid ack');
@@ -204,14 +224,17 @@ class Contact {
   String name;
   int lastSeen;
 
-  Map<String, dynamic> toJson() =>
-      {'nodeId': nodeId, 'name': name, 'lastSeen': lastSeen};
+  Map<String, dynamic> toJson() => {
+    'nodeId': nodeId,
+    'name': name,
+    'lastSeen': lastSeen,
+  };
 
   factory Contact.fromJson(Map<String, dynamic> json) => Contact(
-        json['nodeId'] as String,
-        json['name'] as String,
-        json['lastSeen'] as int? ?? 0,
-      );
+    json['nodeId'] as String,
+    json['name'] as String,
+    json['lastSeen'] as int? ?? 0,
+  );
 }
 
 /// A chat or SOS entry as shown on screen and saved to disk.
@@ -225,6 +248,7 @@ class ChatMessage {
     this.attempts = 0,
     this.transcript,
     this.transcriptRaw,
+    this.decryptedText,
   });
 
   final MeshPacket packet;
@@ -243,6 +267,14 @@ class ChatMessage {
   /// What the speech model actually returned (may be Urdu script).
   String? transcriptRaw;
 
+  /// Display-only text. Never serialized into history or the wire packet.
+  String? decryptedText;
+
+  String get displayContent => packet.type == PacketType.secureText
+      ? decryptedText ??
+            'Encrypted message — verified keys are required to open it.'
+      : packet.content;
+
   /// Which chat this belongs to: null for the open frequency (and SOS),
   /// otherwise the other phone's node id.
   String? conversationWith() {
@@ -253,26 +285,25 @@ class ChatMessage {
   }
 
   Map<String, dynamic> toJson() => {
-        'packet': packet.toJson(),
-        'mine': mine,
-        'audioPath': audioPath,
-        'durationMs': durationMs,
-        'status': status.name,
-        'attempts': attempts,
-        'transcript': transcript,
-        'transcriptRaw': transcriptRaw,
-      };
+    'packet': packet.toJson(),
+    'mine': mine,
+    'audioPath': audioPath,
+    'durationMs': durationMs,
+    'status': status.name,
+    'attempts': attempts,
+    'transcript': packet.isSecure ? null : transcript,
+    'transcriptRaw': packet.isSecure ? null : transcriptRaw,
+  };
 
   factory ChatMessage.fromJson(Map<String, dynamic> json) => ChatMessage(
-        packet: MeshPacket.fromJson(json['packet'] as Map<String, dynamic>),
-        mine: json['mine'] as bool,
-        audioPath: json['audioPath'] as String?,
-        durationMs: json['durationMs'] as int? ?? 0,
-        status:
-            MessageStatus.values.asNameMap()[json['status']] ??
-                MessageStatus.sent,
-        attempts: json['attempts'] as int? ?? 0,
-        transcript: json['transcript'] as String?,
-        transcriptRaw: json['transcriptRaw'] as String?,
-      );
+    packet: MeshPacket.fromJson(json['packet'] as Map<String, dynamic>),
+    mine: json['mine'] as bool,
+    audioPath: json['audioPath'] as String?,
+    durationMs: json['durationMs'] as int? ?? 0,
+    status:
+        MessageStatus.values.asNameMap()[json['status']] ?? MessageStatus.sent,
+    attempts: json['attempts'] as int? ?? 0,
+    transcript: json['transcript'] as String?,
+    transcriptRaw: json['transcriptRaw'] as String?,
+  );
 }

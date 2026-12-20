@@ -31,6 +31,8 @@ class _Carried {
 }
 
 class MeshService extends ChangeNotifier {
+  MeshService({this._sendBytes});
+
   static const String serviceId = 'com.comsats.rabta_offline';
   static const Strategy strategy = Strategy.P2P_CLUSTER;
   static const int maxVoiceBytes = 1024 * 1024;
@@ -38,6 +40,9 @@ class MeshService extends ChangeNotifier {
   static const int _maxCarried = 100;
 
   final Nearby _nearby = Nearby();
+  // Injection at the byte transport boundary lets tests exercise this actual
+  // router with multiple nodes, without claiming to test Nearby radio links.
+  final Future<void> Function(String, Uint8List)? _sendBytes;
   final Map<String, PeerDevice> peers = {};
   final Map<String, MeshNode> nodes = {};
   final Set<String> _seen = <String>{}; // Insertion ordered.
@@ -59,6 +64,11 @@ class MeshService extends ChangeNotifier {
   /// Called whenever a phone is heard from (name and node id).
   void Function(String nodeId, String name)? onNodeHeard;
 
+  /// The endpoint validates, decrypts and durably stores secure messages.
+  /// True means authentication/storage succeeded, not merely radio reception.
+  Future<bool> Function(MeshPacket packet)? onSecurePacket;
+  int _pendingSecure = 0;
+
   String _nodeId = '';
   String _callsign = '';
   Timer? _heartbeat;
@@ -79,6 +89,13 @@ class MeshService extends ChangeNotifier {
 
   int get maxHops => nodes.values.fold(0, (m, n) => n.hops > m ? n.hops : m);
 
+  int get carriedPacketCount => _carried.length;
+
+  void configureLocalIdentity(String nodeId, String callsign) {
+    _nodeId = nodeId;
+    _callsign = callsign;
+  }
+
   /// True if [nodeId] was heard recently, directly or through relays.
   bool isReachable(String nodeId) =>
       nodes.containsKey(nodeId) ||
@@ -94,8 +111,7 @@ class MeshService extends ChangeNotifier {
   Future<void> start(String nodeId, String callsign) async {
     if (running || _busy) return;
     _busy = true;
-    _nodeId = nodeId;
-    _callsign = callsign;
+    configureLocalIdentity(nodeId, callsign);
     error = null;
     final problems = <String>[];
 
@@ -167,7 +183,10 @@ class MeshService extends ChangeNotifier {
 
   void _sendPing() {
     final ping = MeshPacket.create(
-        senderId: _nodeId, senderName: _callsign, type: PacketType.ping);
+      senderId: _nodeId,
+      senderName: _callsign,
+      type: PacketType.ping,
+    );
     markSeen(ping.seenKey);
     unawaited(_broadcast(ping));
   }
@@ -186,8 +205,10 @@ class MeshService extends ChangeNotifier {
     if (service != serviceId) return;
     final (name, nodeId) = _parseName(rawName);
     if (nodeId == _nodeId) return;
-    final peer = peers.putIfAbsent(endpointId,
-        () => PeerDevice(endpointId: endpointId, deviceName: name));
+    final peer = peers.putIfAbsent(
+      endpointId,
+      () => PeerDevice(endpointId: endpointId, deviceName: name),
+    );
     peer
       ..deviceName = name
       ..nodeId = nodeId
@@ -241,7 +262,9 @@ class MeshService extends ChangeNotifier {
     if (count <= 3) {
       final jitter = DateTime.now().millisecond;
       _scheduleConnect(
-          endpointId, Duration(milliseconds: 2000 * count + jitter));
+        endpointId,
+        Duration(milliseconds: 2000 * count + jitter),
+      );
     }
     notifyListeners();
   }
@@ -249,8 +272,10 @@ class MeshService extends ChangeNotifier {
   /// Every peer using our service id is accepted automatically.
   Future<void> _onInitiated(String endpointId, ConnectionInfo info) async {
     final (name, nodeId) = _parseName(info.endpointName);
-    final peer = peers.putIfAbsent(endpointId,
-        () => PeerDevice(endpointId: endpointId, deviceName: name));
+    final peer = peers.putIfAbsent(
+      endpointId,
+      () => PeerDevice(endpointId: endpointId, deviceName: name),
+    );
     peer
       ..deviceName = name
       ..nodeId = nodeId
@@ -276,9 +301,11 @@ class MeshService extends ChangeNotifier {
         ..status = PeerStatus.connected
         ..lastSeen = DateTime.now();
       _failures.remove(endpointId);
-      if (peer.nodeId.isNotEmpty) onNodeHeard?.call(peer.nodeId, peer.deviceName);
+      if (peer.nodeId.isNotEmpty) {
+        onNodeHeard?.call(peer.nodeId, peer.deviceName);
+      }
       _sendPing();
-      _offerCarried(peer);
+      unawaited(offerCarriedTo(peer));
       _peerReady.add(peer);
       notifyListeners();
     } else {
@@ -305,28 +332,67 @@ class MeshService extends ChangeNotifier {
   void _onPayload(String endpointId, Payload payload) {
     peers[endpointId]?.lastSeen = DateTime.now();
     if (payload.type == PayloadType.BYTES) {
-      _onBytes(endpointId, payload.bytes);
+      unawaited(receiveBytes(endpointId, payload.bytes));
     } else if (payload.type == PayloadType.FILE) {
-      final t =
-          _transfers.putIfAbsent('$endpointId:${payload.id}', _Transfer.new);
+      final t = _transfers.putIfAbsent(
+        '$endpointId:${payload.id}',
+        _Transfer.new,
+      );
       t.uri = payload.uri;
       unawaited(_tryFinish('$endpointId:${payload.id}'));
     }
   }
 
-  void _onBytes(String endpointId, Uint8List? bytes) {
+  Future<void> receiveBytes(String endpointId, Uint8List? bytes) async {
     if (bytes == null || bytes.length > _maxBytesPayload) return;
     final MeshPacket packet;
     try {
       packet = MeshPacket.fromJson(
-          jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>);
+        jsonDecode(utf8.decode(bytes)) as Map<String, dynamic>,
+      );
     } catch (e) {
-      debugPrint('Dropped bad packet: $e');
+      debugPrint('Dropped malformed mesh packet');
       return;
     }
-    if (packet.senderId == _nodeId || _seen.contains(packet.seenKey)) return;
+    if (packet.senderId == _nodeId) return;
 
     final forMe = packet.recipientId == _nodeId;
+
+    if (packet.isSecure) {
+      if (forMe) {
+        // Authenticate even duplicates before re-acknowledging. In particular,
+        // an invalid first copy cannot poison the endpoint's seen cache.
+        final handler = onSecurePacket;
+        if (handler == null || _pendingSecure >= 64) return;
+        _pendingSecure++;
+        try {
+          if (await handler(packet)) {
+            markSeen(packet.seenKey);
+            _noteNode(packet);
+          }
+        } catch (_) {
+          debugPrint('Secure packet was not accepted');
+        } finally {
+          _pendingSecure--;
+        }
+        return;
+      }
+      if (_seen.contains(packet.seenKey)) return;
+      markSeen(packet.seenKey);
+      _noteNode(packet);
+      final next = packet.relayed();
+      if (next != null) {
+        // Relay/store the original opaque envelope, including secure ACKs.
+        // Relays have no basis for treating an ACK as an eviction authority.
+        _carry(next);
+        await _broadcast(next, except: endpointId);
+      }
+      return;
+    }
+
+    if (_seen.contains(packet.seenKey)) return;
+    // No implicit fallback to the old plaintext private-text protocol.
+    if (forMe && packet.type == PacketType.text) return;
 
     if (packet.type == PacketType.voice) {
       // Held until the file arrives; not marked seen until then, so another
@@ -343,7 +409,9 @@ class MeshService extends ChangeNotifier {
     _noteNode(packet);
 
     if (packet.type == PacketType.ack) {
-      _carried.remove(packet.content); // Delivered: stop holding it.
+      if (_carried[packet.content]?.packet.isSecure == false) {
+        _carried.remove(packet.content);
+      }
       if (forMe) {
         _acks.add(packet.content);
         return;
@@ -472,8 +540,12 @@ class MeshService extends ChangeNotifier {
     final node = nodes[p.senderId];
     if (node == null) {
       if (nodes.length >= 200) return;
-      nodes[p.senderId] =
-          MeshNode(p.senderId, p.senderName, hops, DateTime.now());
+      nodes[p.senderId] = MeshNode(
+        p.senderId,
+        p.senderName,
+        hops,
+        DateTime.now(),
+      );
     } else {
       // Prefer the shortest path, unless it has gone stale.
       final stale = DateTime.now().difference(node.lastSeen).inSeconds > 30;
@@ -499,12 +571,12 @@ class MeshService extends ChangeNotifier {
 
   /// A new neighbour appeared: hand over what we are holding for the phones
   /// that were out of reach when it passed through.
-  void _offerCarried(PeerDevice peer) {
+  Future<void> offerCarriedTo(PeerDevice peer) async {
     final now = DateTime.now();
     _carried.removeWhere((_, c) => _carryExpired(c, now));
-    for (final c in _carried.values) {
+    for (final c in _carried.values.toList()) {
       if (c.packet.senderId == peer.nodeId) continue;
-      unawaited(_sendTo(peer, c.packet));
+      await _sendTo(peer, c.packet);
     }
   }
 
@@ -513,8 +585,7 @@ class MeshService extends ChangeNotifier {
   /// A direct message goes only to the recipient when it is a neighbour;
   /// otherwise (and for everything else) to all neighbours.
   List<PeerDevice> _targets(MeshPacket packet, String? except) {
-    final all =
-        connectedPeers.where((p) => p.endpointId != except).toList();
+    final all = connectedPeers.where((p) => p.endpointId != except).toList();
     final to = packet.recipientId;
     if (to != null) {
       final direct = all.where((p) => p.nodeId == to).toList();
@@ -527,7 +598,12 @@ class MeshService extends ChangeNotifier {
     final bytes = Uint8List.fromList(utf8.encode(packet.encode()));
     if (bytes.length > _maxBytesPayload) return false;
     try {
-      await _nearby.sendBytesPayload(peer.endpointId, bytes);
+      final sender = _sendBytes;
+      if (sender != null) {
+        await sender(peer.endpointId, bytes);
+      } else {
+        await _nearby.sendBytesPayload(peer.endpointId, bytes);
+      }
       return true;
     } catch (e) {
       debugPrint('Send failed: $e');
@@ -545,16 +621,22 @@ class MeshService extends ChangeNotifier {
     return sent;
   }
 
-  Future<int> _sendVoiceFile(MeshPacket packet, String path, int durationMs,
-      {String? except}) async {
+  Future<int> _sendVoiceFile(
+    MeshPacket packet,
+    String path,
+    int durationMs, {
+    String? except,
+  }) async {
     var sent = 0;
     for (final peer in _targets(packet, except)) {
       try {
         final payloadId = await _nearby.sendFilePayload(peer.endpointId, path);
         // The payload id differs per neighbour, so each gets its own header.
         final header = packet.copyWith(
-          content:
-              jsonEncode({'payloadId': payloadId, 'durationMs': durationMs}),
+          content: jsonEncode({
+            'payloadId': payloadId,
+            'durationMs': durationMs,
+          }),
         );
         if (await _sendTo(peer, header)) sent++;
       } catch (e) {
@@ -566,6 +648,10 @@ class MeshService extends ChangeNotifier {
 
   /// Sends a locally created text or SOS packet.
   Future<int> send(MeshPacket packet) {
+    if (packet.type == PacketType.text && packet.isDirect) {
+      throw StateError('Direct text must be encrypted before dispatch');
+    }
+    if (packet.type == PacketType.secureAck) _carry(packet);
     markSeen(packet.seenKey);
     return _broadcast(packet);
   }

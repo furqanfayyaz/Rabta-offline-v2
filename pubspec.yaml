@@ -16,6 +16,9 @@ dependencies:
   permission_handler: 12.0.1
   path_provider: 2.1.5
   shared_preferences: 2.5.3
+  cryptography: 2.9.0
+  # 10.x supports this project's compileSdk 36; private keys never use prefs.
+  flutter_secure_storage: 10.3.4
   # Offline speech-to-text (Whisper models); prebuilt native libraries.
   sherpa_onnx: 1.13.6
 
@@ -34,3 +37,4 @@ flutter:
   uses-material-design: true
   assets:
     - assets/whisper/
+    - assets/branding/rabta_logo.png
