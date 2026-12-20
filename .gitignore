@@ -1,0 +1,23 @@
+# Flutter/Dart generated state. Commit pubspec.lock for this application.
+.dart_tool/
+.pub/
+.pub-cache/
+.packages
+.flutter-plugins
+.flutter-plugins-dependencies
+build/
+coverage/
+
+# Local Android/IDE configuration and signing material.
+android/.gradle/
+android/local.properties
+android/key.properties
+android/app/src/main/java/io/flutter/plugins/GeneratedPluginRegistrant.java
+*.jks
+*.keystore
+.idea/
+*.iml
+
+# Optional speech model downloads; source instructions remain tracked.
+assets/whisper/*.onnx
+assets/whisper/tokens.txt

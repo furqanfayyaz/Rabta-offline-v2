@@ -3,7 +3,16 @@ name: Build APK
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
@@ -27,11 +36,18 @@ jobs:
       # is missing without overwriting our own files.
       - name: Generate Android scaffold
         run: |
-          flutter create --org com.comsats --project-name rabta_offline --platforms android /tmp/scaffold
+          flutter create --no-pub --org com.comsats --project-name rabta_offline --platforms android /tmp/scaffold
           cp -rn /tmp/scaffold/android/. android/ || true
           test -f android/gradlew
 
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test --coverage
+
+      # PRs build the text/voice prototype without the optional speech model.
+      # Main and manual release checks also package the existing Whisper model.
       - name: Download speech model (Whisper base)
+        if: github.event_name != 'pull_request'
         run: |
           mkdir -p assets/whisper /tmp/model
           curl -fsSL https://github.com/k2-fsa/sherpa-onnx/releases/download/asr-models/sherpa-onnx-whisper-base.tar.bz2 | tar -xj -C /tmp/model
@@ -40,10 +56,14 @@ jobs:
           cp /tmp/model/sherpa-onnx-whisper-base/base-tokens.txt assets/whisper/tokens.txt
           ls -l assets/whisper
 
-      - run: flutter pub get
-      - run: flutter analyze
-      - run: flutter test
       - run: flutter build apk --debug --target-platform android-arm64
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: RabtaOffline-test-coverage
+          path: coverage/lcov.info
+          if-no-files-found: warn
 
       - uses: actions/upload-artifact@v4
         with:
